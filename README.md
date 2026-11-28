@@ -18,24 +18,25 @@ Standard Windows hardening scripts disable services and telemetry settings that 
 
 ## Features
 
-- **Fully portable** — no hardcoded usernames, account names, or machine names. Works for any parent and any child account setup.
-- **Child account auto-detection** — finds non-admin, non-system accounts automatically. Confirms with you before proceeding. Prompts for manual entry if multiple candidates exist.
-- **Interactive or Automatic mode** — step through each section with full Info/Benefits/Considerations documentation, or apply everything unattended.
-- **Pre-change backup** — captures registry state and service states before making any change. Stored in a dated subfolder and copied to `PRE-CHANGE-LATEST` for quick access.
-- **Family Safety verification** — Phase 2 checks that Family Safety dependencies (CDPSvc, DiagTrack, telemetry value) are intact, not just that hardening settings applied.
-- **Interruption protection** — Windows Update service is suspended during the run to prevent forced reboots mid-session and restored in a try/finally block regardless of how the script exits.
-- **Windows Update integration** — installs OS patches via PSWindowsUpdate and upgrades all third-party applications via winget.
-- **Weekly scheduled tasks** — registers `ChildWeeklyWingetUpgrade` (Sunday 08:00) and `ChildWeeklyTempCleanup` (Sunday 09:00) with `StartWhenAvailable`.
-- **Colour-coded summary table** — every section, its status, and all verification results displayed clearly at the end.
-- **Progress logging** — writes a log file after each section for audit and troubleshooting.
+- **Fully portable** - no hardcoded usernames, account names, or machine names. Works for any parent and any child account setup.
+- **Child account auto-detection** - finds enabled, non-admin, non-system accounts automatically. Confirms with you before proceeding. Prompts for manual entry if multiple candidates exist. Accounts are compared by SID, not name, so Microsoft-account users are identified correctly.
+- **Profile path resolved by SID** - the child's profile folder is read from the registry profile list rather than assumed to match the username, so temp cleanup targets the right folder even when the two differ (as they usually do for Microsoft accounts).
+- **Interactive or Automatic mode** - step through each section with full Info/Benefits/Considerations documentation, or apply everything unattended.
+- **Pre-change backup** - captures registry state and service states before making any change. Stored in a dated subfolder and copied to `PRE-CHANGE-LATEST` for quick access.
+- **Family Safety verification** - Phase 2 checks that Family Safety dependencies (CDPSvc, DiagTrack, telemetry value) are intact, not just that hardening settings applied.
+- **Interruption protection** - Windows Update service is suspended during the run to prevent forced reboots mid-session and restored to its original state in a try/finally block regardless of how the script exits.
+- **Windows Update integration** - installs OS patches via PSWindowsUpdate and upgrades all third-party applications via winget.
+- **Weekly scheduled tasks** - registers `ChildWeeklyWingetUpgrade` (Sunday 08:00, runs as the parent account) and `ChildWeeklyTempCleanup` (Sunday 09:00, runs as SYSTEM) with `StartWhenAvailable`.
+- **Colour-coded summary table** - every section, its status, and all verification results displayed clearly at the end.
+- **Progress logging** - writes a log file after each section for audit and troubleshooting.
 
 ---
 
 ## Requirements
 
 - Windows 10 or Windows 11
-- PowerShell 5.1 or later (included in Windows)
-- Parent logged in as an Administrator account
+- Windows PowerShell 5.1 (included in Windows). Run it from Windows PowerShell, not PowerShell 7: the WMI cmdlets the script relies on are absent there.
+- Parent logged in as an Administrator account (the script refuses to start otherwise)
 - Microsoft Family Safety configured on the child's account
 - Internet access (for PSWindowsUpdate and winget upgrade phases)
 
@@ -45,7 +46,7 @@ Standard Windows hardening scripts disable services and telemetry settings that 
 
 1. Log in to the child's machine using the parent (Administrator) account
 2. Download `Maintain-ChildAccount-Portable.ps1`
-3. Open PowerShell as Administrator
+3. Open Windows PowerShell as Administrator
 4. Run the following commands:
 
 ```powershell
@@ -66,23 +67,23 @@ Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
 
 The script runs in four phases plus a final summary.
 
-### Phase 0 — Detect
-Auto-detects the admin username, profile path, machine name, and OneDrive path. Finds the child account automatically or prompts for it. Validates the child account exists before proceeding. Captures a full pre-change backup of all registry keys that will be modified.
+### Phase 0 - Detect
+Auto-detects the admin username, profile path, machine name, and OneDrive path. Finds the child account automatically or prompts for it, comparing SIDs against the Administrators group. Validates the child account exists and resolves its profile folder from the registry by SID. Captures a full pre-change backup of all registry keys that will be modified.
 
-### Phase 1 — Apply (8 sections)
+### Phase 1 - Apply (8 sections)
 
 | Section | What it does |
 |---|---|
-| 1. Safety Check | Confirms the child account is a standard user, not an Administrator. Flags immediately if this check fails. |
-| 2. Telemetry | Sets AllowTelemetry to **1 (Basic)**, not 0. Preserves Family Safety activity reporting. |
+| 1. Safety Check | Confirms the child account's SID is not in the local Administrators group. Flags immediately if this check fails, and reports a warning (not a pass) if the group cannot be enumerated. |
+| 2. Telemetry | Sets AllowTelemetry to **1 (Basic)**, not 0. Preserves Family Safety activity reporting. Home and Pro editions treat 0 as 1 anyway; the real dependency is the DiagTrack service, which is left running. |
 | 3. Location Tracking | Disables Windows location services machine-wide. Clears location history. Does not affect Family Safety location tracking. |
 | 4. Activity History | Disables Windows Timeline activity logging via policy keys. Does not disable CDPSvc (Family Safety depends on it). |
 | 5. Power Plan | Applies High Performance on battery-powered machines (laptops), Ultimate Performance on desktops. Auto-detects via WMI. |
-| 6. Temp File Cleanup | Clears Windows Temp, child and admin user Temp folders, and Prefetch. Uses detected profile paths, no hardcoded names. |
+| 6. Temp File Cleanup | Clears Windows Temp, child and admin user Temp folders, and Prefetch. The child's folder comes from the registry profile list by SID. If the child has never signed in there is no profile yet and only the system and admin folders are cleared. |
 | 7. Disk Health Check | Reports free space and flags if below 10GB. |
 | 8. Startup Items Review | Lists non-Microsoft startup entries for parent review. Informational only, nothing removed automatically. |
 
-### Phase 2 — Verify
+### Phase 2 - Verify
 Checks the state of every key control after changes are applied. Importantly, this also verifies that Family Safety dependencies are **intact**:
 
 - Telemetry is value 1 (Basic), not 0
@@ -92,15 +93,17 @@ Checks the state of every key control after changes are applied. Importantly, th
 - Child account is still a standard user
 - Disk space is healthy
 
-### Phase 3 — Tasks
-Registers two weekly scheduled tasks running as SYSTEM with `StartWhenAvailable`:
+### Phase 3 - Tasks
+Registers two weekly scheduled tasks with `StartWhenAvailable`:
 
-| Task name | Schedule | Purpose |
-|---|---|---|
-| ChildWeeklyWingetUpgrade | Every Sunday 08:00 | Upgrades all winget-managed packages |
-| ChildWeeklyTempCleanup | Every Sunday 09:00 | Clears temp files across system and user profiles |
+| Task name | Schedule | Runs as | Purpose |
+|---|---|---|---|
+| ChildWeeklyWingetUpgrade | Every Sunday 08:00 | The parent account that ran the script | Upgrades all winget-managed packages |
+| ChildWeeklyTempCleanup | Every Sunday 09:00 | SYSTEM | Clears temp files across system and user profiles |
 
-### Phase 4 — Update
+The winget task runs as the parent account rather than SYSTEM because `winget` is a per-user app alias that SYSTEM cannot resolve; a SYSTEM task would fail silently every week. It therefore fires only while the parent account is signed in, and catches up at the next sign-in. To exclude an application from unattended upgrades, pin it with `winget pin add --id <PackageId>`.
+
+### Phase 4 - Update
 Installs PSWindowsUpdate module if not present. Applies all pending Windows OS and driver patches. Runs `winget upgrade --all` for third-party applications.
 
 ---
@@ -142,7 +145,7 @@ Maintenance-Stuff\
 
 ---
 
-## Family Safety — What This Script Does Not Replace
+## Family Safety - What This Script Does Not Replace
 
 This script handles machine-level privacy and maintenance settings. It does not configure Microsoft Family Safety itself. Family Safety must be set up separately at family.microsoft.com and includes:
 
@@ -165,9 +168,9 @@ Tested on Windows 11 Home and Pro. Compatible with Windows 10. Microsoft Family 
 
 ## Important Notes
 
-- Run as the parent Administrator account, not the child's account.
+- Run as the parent Administrator account, not the child's account, from Windows PowerShell 5.1.
 - The child's account must be linked to a Microsoft account for Family Safety to function. This script does not change account types.
-- If Family Safety activity reporting stops working after running this script, check that telemetry is value 1 (not 0) and that CDPSvc and DiagTrack are not disabled. The Phase 2 verification checks all of these automatically.
+- If Family Safety activity reporting stops working after running this script, check that telemetry is value 1 (not 0) and that CDPSvc and DiagTrack are not disabled. The Phase 2 verification checks all of these automatically. The dependency of Family Safety reporting on these services is based on observed behaviour rather than a published Microsoft statement; treat it as a working assumption.
 - A reboot is recommended after the script completes.
 - Do not run the companion adult hardening script (`Harden-Windows-Portable-Documented`) on this machine. It will break Family Safety.
 
